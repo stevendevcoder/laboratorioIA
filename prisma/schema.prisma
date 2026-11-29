@@ -1,0 +1,582 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─── Settings ────────────────────────────────────────────────────────────────
+
+/// Global lab preferences (e.g. USD→COP rate), stored as key → JSON value.
+model Setting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+// ─── Clients and agents ──────────────────────────────────────────────────────
+
+model Workspace {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  description String   @default("")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  agents Agent[]
+}
+
+model Agent {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  name          String
+  slug          String
+  description   String   @default("")
+  /// Working copy: path relative to the prompts/ folder. The file on disk is the editable draft.
+  promptFile    String?
+  /// Version the working copy was last saved from or restored to.
+  baseVersionId String?
+  /// IANA time zone used for {{fecha_hoy}}.
+  timeZone      String   @default("America/Bogota")
+  /// How raw model output becomes bubbles (see src/lib/output/parse.ts).
+  outputFormat  Json?
+  /// Deterministic agent-level rules (see src/lib/evals/deterministic.ts).
+  rules         Json     @default("[]")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  workspace       Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  versions        PromptVersion[]
+  sectionMeta     SectionMeta[]
+  knowledge       KnowledgeItem[]
+  variables       Variable[]
+  conversations   Conversation[]
+  personas        Persona[]
+  testCases       TestCase[]
+  evalRuns        EvalRun[]
+  comparisons     Comparison[]
+  imports         ImportBatch[]
+  renderedPrompts RenderedPrompt[]
+
+  @@unique([workspaceId, slug])
+}
+
+// ─── Prompts ─────────────────────────────────────────────────────────────────
+
+enum PromptStatus {
+  DRAFT
+  CANDIDATE
+  PRODUCTION
+}
+
+/// Immutable snapshot of a prompt. Only `status` changes after creation.
+model PromptVersion {
+  id          String       @id @default(cuid())
+  agentId     String
+  number      Int
+  content     String
+  contentHash String
+  changeNote  String
+  status      PromptStatus @default(DRAFT)
+  parentId    String?
+  createdAt   DateTime     @default(now())
+
+  agent    Agent           @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  parent   PromptVersion?  @relation("VersionParent", fields: [parentId], references: [id], onDelete: SetNull)
+  children PromptVersion[] @relation("VersionParent")
+
+  renderedPrompts   RenderedPrompt[]
+  comparisonEntries ComparisonEntry[]
+  evalResults       EvalResult[]
+
+  @@unique([agentId, number])
+  @@index([agentId, status])
+}
+
+/// Editor-only metadata per section (never sent to the model).
+model SectionMeta {
+  id        String   @id @default(cuid())
+  agentId   String
+  key       String
+  tags      String[] @default([])
+  color     String?
+  notes     String   @default("")
+  updatedAt DateTime @updatedAt
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@unique([agentId, key])
+}
+
+/// Exact system prompt sent to a model, deduplicated by hash.
+model RenderedPrompt {
+  id                  String   @id @default(cuid())
+  hash                String   @unique
+  agentId             String
+  promptVersionId     String?
+  content             String
+  variables           Json
+  disabledSectionKeys String[] @default([])
+  missingVariables    String[] @default([])
+  createdAt           DateTime @default(now())
+
+  agent         Agent          @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  promptVersion PromptVersion? @relation(fields: [promptVersionId], references: [id], onDelete: SetNull)
+  messages      Message[]
+}
+
+// ─── Knowledge base ──────────────────────────────────────────────────────────
+
+enum KnowledgeKind {
+  SERVICE
+  PAYMENT_METHOD
+  SCHEDULE
+  FAQ
+  OBJECTION
+  INFO
+}
+
+model KnowledgeItem {
+  id        String        @id @default(cuid())
+  agentId   String
+  kind      KnowledgeKind
+  data      Json
+  position  Int           @default(0)
+  active    Boolean       @default(true)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([agentId, kind])
+}
+
+/// Custom static variables. Built-in variables are computed, not stored.
+model Variable {
+  id          String   @id @default(cuid())
+  agentId     String
+  name        String
+  value       String
+  description String   @default("")
+  updatedAt   DateTime @updatedAt
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@unique([agentId, name])
+}
+
+// ─── Providers, models and pricing ───────────────────────────────────────────
+
+enum ProviderKind {
+  ANTHROPIC
+  OPENAI
+  OPENROUTER
+  OLLAMA
+}
+
+enum BudgetMode {
+  WARN
+  BLOCK
+}
+
+model Provider {
+  id               String       @id @default(cuid())
+  kind             ProviderKind @unique
+  name             String
+  baseUrl          String?
+  /// AES-256-GCM encrypted API key (see src/server/crypto.ts). Never sent to the browser.
+  apiKeyEncrypted  String?
+  apiKeyHint       String?
+  enabled          Boolean      @default(true)
+  monthlyBudgetUsd Decimal?     @db.Decimal(12, 4)
+  budgetMode       BudgetMode   @default(WARN)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  models Model[]
+}
+
+model Model {
+  id                  String   @id @default(cuid())
+  providerId          String
+  /// Identifier used in API calls.
+  modelId             String
+  displayName         String
+  contextWindow       Int?
+  maxOutputTokens     Int?
+  /// Some reasoning models reject temperature.
+  supportsTemperature Boolean  @default(true)
+  active              Boolean  @default(true)
+  notes               String   @default("")
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  provider Provider       @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  prices   PricingEntry[]
+  presets  ModelPreset[]
+
+  @@unique([providerId, modelId])
+}
+
+/// Price tier in USD per million tokens. Tier applies when prompt tokens > minPromptTokens.
+model PricingEntry {
+  id                String   @id @default(cuid())
+  modelRefId        String
+  minPromptTokens   Int      @default(0)
+  inputPerMTok      Decimal  @db.Decimal(12, 6)
+  outputPerMTok     Decimal  @db.Decimal(12, 6)
+  cacheReadPerMTok  Decimal? @db.Decimal(12, 6)
+  cacheWritePerMTok Decimal? @db.Decimal(12, 6)
+  sourceUrl         String
+  verifiedAt        DateTime
+  notes             String   @default("")
+  createdAt         DateTime @default(now())
+
+  model Model @relation(fields: [modelRefId], references: [id], onDelete: Cascade)
+
+  @@unique([modelRefId, minPromptTokens])
+}
+
+/// Saved model + parameters combination.
+model ModelPreset {
+  id         String   @id @default(cuid())
+  name       String
+  modelRefId String
+  params     Json
+  createdAt  DateTime @default(now())
+
+  model Model @relation(fields: [modelRefId], references: [id], onDelete: Cascade)
+}
+
+enum CallPurpose {
+  PLAYGROUND
+  COMPARISON
+  SIMULATION_AGENT
+  SIMULATION_PERSONA
+  EVALUATION
+  JUDGE
+  REPLAY
+  CONNECTION_TEST
+}
+
+/// Ledger of every model call: tokens, latency and cost. Source for budgets and reports.
+model LlmCall {
+  id               String       @id @default(cuid())
+  providerKind     ProviderKind
+  modelId          String
+  modelRefId       String?
+  purpose          CallPurpose
+  agentId          String?
+  inputTokens      Int          @default(0)
+  outputTokens     Int          @default(0)
+  cacheReadTokens  Int          @default(0)
+  cacheWriteTokens Int          @default(0)
+  latencyMs        Int          @default(0)
+  costUsd          Decimal?     @db.Decimal(14, 8)
+  error            String?
+  createdAt        DateTime     @default(now())
+
+  messages Message[]
+
+  @@index([providerKind, createdAt])
+}
+
+// ─── Conversations ───────────────────────────────────────────────────────────
+
+enum ConversationKind {
+  PLAYGROUND
+  SIMULATION
+  IMPORTED
+  REPLAY
+}
+
+enum PaidStatus {
+  UNKNOWN
+  PAID
+  NOT_PAID
+}
+
+enum RunStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+model Conversation {
+  id                   String           @id @default(cuid())
+  agentId              String
+  kind                 ConversationKind
+  title                String           @default("")
+  /// Null = working copy at the time of each message (see Message.renderedPromptId).
+  promptVersionId      String?
+  modelRefId           String?
+  /// Model params, disabled sections and playground options.
+  settings             Json             @default("{}")
+  /// Leaf of the active branch; the visible conversation is the path from the root to this message.
+  activeLeafId         String?
+  personaId            String?
+  status               RunStatus?
+  maxTurns             Int?
+  error                String?
+  importBatchId        String?
+  externalId           String?
+  paidStatus           PaidStatus       @default(UNKNOWN)
+  /// For REPLAY conversations: the imported conversation being replayed.
+  sourceConversationId String?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+
+  agent       Agent        @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  persona     Persona?     @relation(fields: [personaId], references: [id], onDelete: SetNull)
+  importBatch ImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: Cascade)
+  messages    Message[]
+  comparisons Comparison[]
+
+  @@index([agentId, kind, createdAt])
+}
+
+enum MessageRole {
+  USER
+  ASSISTANT
+}
+
+model Message {
+  id               String      @id @default(cuid())
+  conversationId   String
+  parentId         String?
+  role             MessageRole
+  /// Raw text: what the user typed or what the model returned.
+  content          String
+  /// Parsed output (bubbles, quick replies, structured payload) for assistant messages.
+  parsed           Json?
+  /// For replays: what the real agent answered at this point.
+  originalContent  String?
+  llmCallId        String?
+  renderedPromptId String?
+  createdAt        DateTime    @default(now())
+
+  conversation   Conversation    @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  parent         Message?        @relation("MessageTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children       Message[]       @relation("MessageTree")
+  llmCall        LlmCall?        @relation(fields: [llmCallId], references: [id], onDelete: SetNull)
+  renderedPrompt RenderedPrompt? @relation(fields: [renderedPromptId], references: [id], onDelete: SetNull)
+
+  @@index([conversationId, createdAt])
+}
+
+// ─── Simulation ──────────────────────────────────────────────────────────────
+
+/// Simulated customer played by another model. agentId null = shared by all agents.
+model Persona {
+  id           String   @id @default(cuid())
+  agentId      String?
+  name         String
+  description  String
+  instructions String
+  firstMessage String   @default("")
+  tags         String[] @default([])
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  agent         Agent?         @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  conversations Conversation[]
+  testCases     TestCase[]
+}
+
+// ─── Evaluation ──────────────────────────────────────────────────────────────
+
+model TestCase {
+  id                   String   @id @default(cuid())
+  agentId              String
+  name                 String
+  description          String   @default("")
+  tags                 String[] @default([])
+  /// Conversation up to (and including) the customer turn to answer: [{ role, content }].
+  messages             Json
+  /// Deterministic checks (see checksSchema in src/lib/evals/deterministic.ts).
+  checks               Json     @default("{}")
+  /// Expected behavior, given to the AI judge.
+  expectedBehavior     String   @default("")
+  personaId            String?
+  sourceConversationId String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  agent   Agent        @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  persona Persona?     @relation(fields: [personaId], references: [id], onDelete: SetNull)
+  results EvalResult[]
+}
+
+model Rubric {
+  id                String   @id @default(cuid())
+  name              String
+  description       String   @default("")
+  criteria          Json
+  extraInstructions String   @default("")
+  isDefault         Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  evalRuns EvalRun[]
+}
+
+model EvalRun {
+  id               String    @id @default(cuid())
+  agentId          String
+  name             String
+  status           RunStatus @default(PENDING)
+  promptVersionIds String[]
+  testCaseIds      String[]
+  modelRefId       String
+  params           Json      @default("{}")
+  rubricId         String?
+  judgeModelRefId  String?
+  estimatedCostUsd Decimal?  @db.Decimal(14, 6)
+  actualCostUsd    Decimal   @default(0) @db.Decimal(14, 6)
+  totalItems       Int       @default(0)
+  completedItems   Int       @default(0)
+  error            String?
+  startedAt        DateTime?
+  finishedAt       DateTime?
+  createdAt        DateTime  @default(now())
+
+  agent   Agent        @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  rubric  Rubric?      @relation(fields: [rubricId], references: [id], onDelete: SetNull)
+  results EvalResult[]
+
+  @@index([agentId, createdAt])
+}
+
+model EvalResult {
+  id              String   @id @default(cuid())
+  runId           String
+  testCaseId      String
+  promptVersionId String
+  responseText    String   @default("")
+  parsed          Json?
+  passed          Boolean  @default(false)
+  checks          Json     @default("[]")
+  scores          Json?
+  judgeSummary    String   @default("")
+  averageScore    Float?
+  costUsd         Decimal  @default(0) @db.Decimal(14, 8)
+  error           String?
+  createdAt       DateTime @default(now())
+
+  run           EvalRun       @relation(fields: [runId], references: [id], onDelete: Cascade)
+  testCase      TestCase      @relation(fields: [testCaseId], references: [id], onDelete: Cascade)
+  promptVersion PromptVersion @relation(fields: [promptVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, testCaseId, promptVersionId])
+}
+
+// ─── Comparator ──────────────────────────────────────────────────────────────
+
+/// Same conversation answered by 2–4 scenarios (prompt × model × params).
+/// SINGLE_TURN answers one message; REPLAY re-plays every customer turn of a saved chat.
+model Comparison {
+  id                   String         @id @default(cuid())
+  agentId              String
+  title                String         @default("")
+  mode                 ComparisonMode @default(SINGLE_TURN)
+  status               RunStatus      @default(PENDING)
+  /// Playground conversation the customer turns were taken from (REPLAY).
+  sourceConversationId String?
+  /// SINGLE_TURN: the message answered by every entry.
+  userMessage          String         @default("")
+  /// SINGLE_TURN: shared previous turns. REPLAY: [{ user, original }] taken from the source chat.
+  history              Json           @default("[]")
+  blind                Boolean        @default(false)
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+
+  agent              Agent             @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  sourceConversation Conversation?     @relation(fields: [sourceConversationId], references: [id], onDelete: SetNull)
+  entries            ComparisonEntry[]
+  votes              Vote[]
+
+  @@index([agentId, createdAt])
+}
+
+enum ComparisonMode {
+  SINGLE_TURN
+  REPLAY
+}
+
+model ComparisonEntry {
+  id              String    @id @default(cuid())
+  comparisonId    String
+  label           String
+  position        Int
+  promptVersionId String?
+  modelRefId      String
+  /// Full scenario settings (source, model, max tokens, temperature, effort, disabled sections).
+  params          Json      @default("{}")
+  status          RunStatus @default(PENDING)
+  responseText    String    @default("")
+  parsed          Json?
+  llmCallId       String?
+  error           String?
+
+  comparison    Comparison       @relation(fields: [comparisonId], references: [id], onDelete: Cascade)
+  promptVersion PromptVersion?   @relation(fields: [promptVersionId], references: [id], onDelete: SetNull)
+  votes         Vote[]
+  turns         ComparisonTurn[]
+}
+
+/// One reply of a REPLAY entry. History for turn n = customer turns 0..n plus this entry's own replies.
+model ComparisonTurn {
+  id               String   @id @default(cuid())
+  entryId          String
+  index            Int
+  userMessage      String
+  responseText     String   @default("")
+  parsed           Json?
+  llmCallId        String?
+  renderedPromptId String?
+  error            String?
+  createdAt        DateTime @default(now())
+
+  entry ComparisonEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+
+  @@unique([entryId, index])
+}
+
+model Vote {
+  id           String   @id @default(cuid())
+  comparisonId String
+  entryId      String
+  note         String   @default("")
+  createdAt    DateTime @default(now())
+
+  comparison Comparison      @relation(fields: [comparisonId], references: [id], onDelete: Cascade)
+  entry      ComparisonEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+
+  @@unique([comparisonId])
+}
+
+// ─── Imports ─────────────────────────────────────────────────────────────────
+
+enum ImportSource {
+  CHATWOOT
+  CSV
+  JSON
+}
+
+model ImportBatch {
+  id                String       @id @default(cuid())
+  agentId           String
+  source            ImportSource
+  label             String
+  conversationCount Int          @default(0)
+  messageCount      Int          @default(0)
+  createdAt         DateTime     @default(now())
+
+  agent         Agent          @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  conversations Conversation[]
+}
