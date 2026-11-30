@@ -13,7 +13,10 @@ export async function listWorkspacesWithAgents() {
           id: true,
           name: true,
           description: true,
-          promptFile: true,
+          variants: {
+            orderBy: [{ position: "asc" }, { createdAt: "asc" }],
+            select: { id: true, name: true, promptFile: true },
+          },
           _count: { select: { versions: true, conversations: true } },
         },
       },
@@ -55,7 +58,11 @@ export async function createAgent(input: { workspaceId: string; name: string; de
     input.name,
     async (s) => (await db.agent.count({ where: { workspaceId: input.workspaceId, slug: s } })) > 0,
   );
-  return db.agent.create({
-    data: { workspaceId: input.workspaceId, name: input.name, description: input.description, slug },
+  return db.$transaction(async (tx) => {
+    const agent = await tx.agent.create({
+      data: { workspaceId: input.workspaceId, name: input.name, description: input.description, slug },
+    });
+    const variant = await tx.promptVariant.create({ data: { agentId: agent.id, name: "Principal", slug: "principal" } });
+    return tx.agent.update({ where: { id: agent.id }, data: { activeVariantId: variant.id } });
   });
 }

@@ -268,25 +268,35 @@ async function main() {
       name: "Martha",
       slug: "martha",
       description: "Asistente con IA de Martha, para clientes en Colombia.",
-      promptFile: hasPromptFile ? promptFile : null,
       timeZone: "America/Bogota",
       rules: MARTHA_RULES,
     },
     update: {},
   });
 
-  if (hasPromptFile && (await db.promptVersion.count({ where: { agentId: agent.id } })) === 0) {
+  // Each country is a prompt variant with its own working file and versions.
+  let colombia = await db.promptVariant.findFirst({ where: { agentId: agent.id } });
+  if (!colombia) {
+    colombia = await db.promptVariant.create({
+      data: { agentId: agent.id, name: "Colombia", slug: "colombia", promptFile: hasPromptFile ? promptFile : null },
+    });
+    await db.promptVariant.create({ data: { agentId: agent.id, name: "Argentina", slug: "argentina", position: 1 } });
+    await db.agent.update({ where: { id: agent.id }, data: { activeVariantId: colombia.id } });
+  }
+
+  if (hasPromptFile && (await db.promptVersion.count({ where: { variantId: colombia.id } })) === 0) {
     const content = readFileSync(promptPath, "utf8");
     const version = await db.promptVersion.create({
       data: {
         agentId: agent.id,
+        variantId: colombia.id,
         number: 1,
         content,
         contentHash: createHash("sha256").update(content, "utf8").digest("hex"),
         changeNote: `Importado desde prompts/${promptFile}`,
       },
     });
-    await db.agent.update({ where: { id: agent.id }, data: { baseVersionId: version.id } });
+    await db.promptVariant.update({ where: { id: colombia.id }, data: { baseVersionId: version.id } });
   }
 
   console.log(

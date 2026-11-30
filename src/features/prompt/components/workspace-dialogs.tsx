@@ -109,13 +109,13 @@ export function ConfirmDialog({
 }
 
 export function SaveVersionDialog({
-  agentId,
+  variantId,
   getContent,
   getHash,
   onSaved,
   children,
 }: {
-  agentId: string;
+  variantId: string;
   getContent: () => string;
   getHash: () => string;
   onSaved: (hash: string, number: number, sentContent: string) => void;
@@ -129,7 +129,7 @@ export function SaveVersionDialog({
     event.preventDefault();
     const content = getContent();
     startTransition(async () => {
-      const result = await saveVersionAction({ agentId, content, expectedHash: getHash(), changeNote: note });
+      const result = await saveVersionAction({ variantId, content, expectedHash: getHash(), changeNote: note });
       if (!result.ok) return void toast.error(result.error);
       onSaved(result.data.hash, result.data.number, content);
       setNote("");

@@ -1,12 +1,13 @@
 import "server-only";
 import { buildSystemPrompt, type BuiltPrompt } from "@/lib/prompts/build";
+import type { PromptSource } from "@/lib/prompts/source";
 import { sha256 } from "./crypto";
 import { db } from "./db";
 import { loadVariableValues } from "./knowledge";
 import { readPromptFile } from "./prompt-files";
+import { getActiveVariant } from "./variants";
 
-/** Where the prompt text comes from: the working copy on disk or a saved version. */
-export type PromptSource = { type: "working" } | { type: "version"; versionId: string };
+export { isWorkingSource, parsePromptSource, type PromptSource } from "@/lib/prompts/source";
 
 export type RenderedAgentPrompt = BuiltPrompt & {
   renderedPromptId: string;
@@ -18,9 +19,13 @@ export async function loadTemplate(agentId: string, source: PromptSource): Promi
     const version = await db.promptVersion.findFirstOrThrow({ where: { id: source.versionId, agentId } });
     return { template: version.content, promptVersionId: version.id };
   }
-  const agent = await db.agent.findUniqueOrThrow({ where: { id: agentId } });
-  if (!agent.promptFile) throw new Error("El agente no tiene un archivo de trabajo. Vincúlalo en la pestaña Prompt.");
-  const file = await readPromptFile(agent.promptFile);
+  const variant = source.variantId
+    ? await db.promptVariant.findFirstOrThrow({ where: { id: source.variantId, agentId } })
+    : await getActiveVariant(agentId);
+  if (!variant.promptFile) {
+    throw new Error(`«${variant.name}» no tiene un archivo de trabajo. Vincúlalo o súbelo en la pestaña Prompt.`);
+  }
+  const file = await readPromptFile(variant.promptFile);
   return { template: file.content, promptVersionId: null };
 }
 

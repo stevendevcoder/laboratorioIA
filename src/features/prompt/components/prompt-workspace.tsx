@@ -30,11 +30,14 @@ import { AssembledDialog, type CostModel } from "./assembled-dialog";
 import { MarkdownEditor } from "./markdown-editor";
 import { MarkdownPreview } from "./markdown-preview";
 import { SectionDetails, type SectionMetaValue } from "./section-details";
+import { UploadPromptButton } from "./upload-prompt-button";
 import { PREAMBLE_KEY, SectionTree, type SectionActions } from "./section-tree";
 import { ConfirmDialog, SaveVersionDialog, TitleDialog } from "./workspace-dialogs";
 
 type Props = {
   agentId: string;
+  variantId: string;
+  variantName: string;
   filePath: string;
   initialContent: string;
   initialHash: string;
@@ -136,7 +139,7 @@ export function PromptWorkspace(props: Props) {
       savingRef.current = true;
       setSaveState("saving");
       const sent = contentRef.current;
-      const result = await savePromptFileAction({ agentId: props.agentId, content: sent, expectedHash: force ? null : hashRef.current });
+      const result = await savePromptFileAction({ variantId: props.variantId, content: sent, expectedHash: force ? null : hashRef.current });
       savingRef.current = false;
       if (!result.ok) {
         setSaveState("error");
@@ -150,7 +153,7 @@ export function PromptWorkspace(props: Props) {
       hashRef.current = result.data.hash;
       setSaveState(contentRef.current === sent ? "saved" : "dirty");
     },
-    [props.agentId],
+    [props.variantId],
   );
 
   useEffect(() => {
@@ -171,20 +174,20 @@ export function PromptWorkspace(props: Props) {
   }, [save]);
 
   const loadFromDisk = useCallback(async () => {
-    const result = await readPromptFileAction(props.agentId);
+    const result = await readPromptFileAction(props.variantId);
     if (!result.ok) return void toast.error(result.error);
     contentRef.current = result.data.content;
     hashRef.current = result.data.hash;
     setContent(result.data.content);
     setSaveState("saved");
     openSection(selectedKey, result.data.content);
-  }, [props.agentId, openSection, selectedKey]);
+  }, [props.variantId, openSection, selectedKey]);
 
   // Detect edits made outside the app (for example in VS Code).
   useEffect(() => {
     const timer = setInterval(async () => {
       if (savingRef.current || saveState === "saving" || saveState === "conflict") return;
-      const result = await getPromptFileHashAction(props.agentId);
+      const result = await getPromptFileHashAction(props.variantId);
       if (!result.ok || !result.data.hash || result.data.hash === hashRef.current) return;
       if (saveState === "saved") {
         await loadFromDisk();
@@ -194,7 +197,7 @@ export function PromptWorkspace(props: Props) {
       }
     }, 3000);
     return () => clearInterval(timer);
-  }, [props.agentId, saveState, loadFromDisk]);
+  }, [props.variantId, saveState, loadFromDisk]);
 
   // ── Editing ──────────────────────────────────────────────────────────────
   function onSectionEdit(text: string) {
@@ -318,7 +321,7 @@ export function PromptWorkspace(props: Props) {
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant="secondary" className="font-mono">
-          prompts/{props.filePath}
+          {props.variantName} · prompts/{props.filePath}
         </Badge>
         {props.base ? (
           <Badge variant="outline">
@@ -348,8 +351,19 @@ export function PromptWorkspace(props: Props) {
           <Button variant="outline" size="sm" onClick={() => void save()} disabled={saveState === "saving"}>
             <CloudUpload /> Guardar archivo
           </Button>
+          <UploadPromptButton
+            variantId={props.variantId}
+            variantName={props.variantName}
+            beforeUpload={async () => {
+              if (contentRef.current !== "" && saveState !== "saved" && saveState !== "conflict") await save();
+            }}
+            onUploaded={async () => {
+              await loadFromDisk();
+              startTransition(() => router.refresh());
+            }}
+          />
           <SaveVersionDialog
-            agentId={props.agentId}
+            variantId={props.variantId}
             getContent={() => contentRef.current}
             getHash={() => hashRef.current}
             onSaved={(hash, number, sent) => {

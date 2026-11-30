@@ -7,46 +7,61 @@ import { db } from "@/server/db";
 import { listSelectableModels } from "@/server/models";
 import { listPromptFiles, readPromptFile } from "@/server/prompt-files";
 import { getSettings } from "@/server/settings";
+import { getActiveVariant } from "@/server/variants";
 
 export const metadata: Metadata = { title: "Editor de prompt" };
 
 export default async function PromptPage({ params }: PageProps<"/agentes/[agentId]/prompt">) {
   const { agentId } = await params;
-  const agent = await getAgentOr404(agentId);
+  await getAgentOr404(agentId);
+  const variant = await getActiveVariant(agentId);
 
   let file: Awaited<ReturnType<typeof readPromptFile>> | null = null;
-  if (agent.promptFile) {
+  if (variant.promptFile) {
     try {
-      file = await readPromptFile(agent.promptFile);
+      file = await readPromptFile(variant.promptFile);
     } catch {
       file = null;
     }
   }
 
-  if (!agent.promptFile || !file) {
-    const [files, versions, agents] = await Promise.all([
+  if (!variant.promptFile || !file) {
+    const [files, versions, linked] = await Promise.all([
       listPromptFiles(),
-      db.promptVersion.findMany({ where: { agentId }, orderBy: { number: "desc" }, select: { id: true, number: true, changeNote: true } }),
-      db.agent.findMany({ where: { promptFile: { not: null } }, select: { name: true, promptFile: true } }),
+      db.promptVersion.findMany({
+        where: { agentId },
+        orderBy: [{ variant: { position: "asc" } }, { number: "desc" }],
+        select: { id: true, number: true, changeNote: true, variant: { select: { name: true } } },
+      }),
+      db.promptVariant.findMany({
+        where: { promptFile: { not: null } },
+        select: { name: true, promptFile: true, agent: { select: { name: true } } },
+      }),
     ]);
     return (
       <LinkFilePanel
-        agentId={agentId}
-        missingFile={agent.promptFile}
-        versions={versions}
+        key={variant.id}
+        variantId={variant.id}
+        variantName={variant.name}
+        missingFile={variant.promptFile}
+        versions={versions.map((v) => ({ id: v.id, number: v.number, changeNote: `${v.variant.name} · ${v.changeNote}` }))}
         files={files.map((f) => ({
           path: f.path,
           size: f.size,
           modifiedAt: f.modifiedAt.toISOString(),
-          linkedTo: agents.find((a) => a.promptFile === f.path)?.name ?? null,
+          linkedTo:
+            linked
+              .filter((v) => v.promptFile === f.path)
+              .map((v) => `${v.agent.name} · ${v.name}`)
+              .join(", ") || null,
         }))}
       />
     );
   }
 
   const [base, meta, custom, models, settings] = await Promise.all([
-    agent.baseVersionId
-      ? db.promptVersion.findUnique({ where: { id: agent.baseVersionId }, select: { id: true, number: true, content: true } })
+    variant.baseVersionId
+      ? db.promptVersion.findUnique({ where: { id: variant.baseVersionId }, select: { id: true, number: true, content: true } })
       : null,
     db.sectionMeta.findMany({ where: { agentId } }),
     db.variable.findMany({ where: { agentId }, select: { name: true } }),
@@ -56,8 +71,11 @@ export default async function PromptPage({ params }: PageProps<"/agentes/[agentI
 
   return (
     <PromptWorkspace
+      key={variant.id}
       agentId={agentId}
-      filePath={agent.promptFile}
+      variantId={variant.id}
+      variantName={variant.name}
+      filePath={variant.promptFile}
       initialContent={file.content}
       initialHash={file.hash}
       base={base}

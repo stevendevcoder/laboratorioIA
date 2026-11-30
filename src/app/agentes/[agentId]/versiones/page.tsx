@@ -4,22 +4,24 @@ import { diffPromptSections } from "@/lib/prompts/diff";
 import { getAgentOr404 } from "@/server/agents";
 import { db } from "@/server/db";
 import { readPromptFile } from "@/server/prompt-files";
+import { getActiveVariant } from "@/server/variants";
 
 export const metadata: Metadata = { title: "Versiones" };
 
 export default async function VersionsPage({ params, searchParams }: PageProps<"/agentes/[agentId]/versiones">) {
   const { agentId } = await params;
   const query = await searchParams;
-  const agent = await getAgentOr404(agentId);
+  await getAgentOr404(agentId);
+  const variant = await getActiveVariant(agentId);
   const versions = await db.promptVersion.findMany({
-    where: { agentId },
+    where: { variantId: variant.id },
     orderBy: { number: "desc" },
     select: { id: true, number: true, status: true, changeNote: true, createdAt: true },
   });
 
   let working: string | null = null;
-  if (agent.promptFile) {
-    working = await readPromptFile(agent.promptFile).then((f) => f.content, () => null);
+  if (variant.promptFile) {
+    working = await readPromptFile(variant.promptFile).then((f) => f.content, () => null);
   }
 
   async function load(ref: string) {
@@ -40,9 +42,10 @@ export default async function VersionsPage({ params, searchParams }: PageProps<"
 
   return (
     <VersionsView
-      agentId={agentId}
+      key={variant.id}
+      variantId={variant.id}
       hasWorkingFile={working !== null}
-      baseVersionId={agent.baseVersionId}
+      baseVersionId={variant.baseVersionId}
       versions={versions.map((v) => ({ ...v, createdAt: v.createdAt.toISOString() }))}
       compare={compare}
     />

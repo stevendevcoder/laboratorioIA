@@ -50,10 +50,17 @@ async function WorkspaceList() {
                           <span className="block truncate text-xs text-muted-foreground">{agent.description}</span>
                         )}
                       </span>
-                      {agent.promptFile ? (
-                        <Badge variant="secondary" className="max-w-48 truncate">
-                          <FileText /> {agent.promptFile}
-                        </Badge>
+                      {agent.variants.some((v) => v.promptFile) ? (
+                        agent.variants.map((v) => (
+                          <Badge
+                            key={v.id}
+                            variant={v.promptFile ? "secondary" : "outline"}
+                            className="max-w-48 truncate"
+                            title={v.promptFile ? `prompts/${v.promptFile}` : "Sin archivo"}
+                          >
+                            <FileText /> {v.name}
+                          </Badge>
+                        ))
                       ) : (
                         <Badge variant="outline">Sin prompt</Badge>
                       )}

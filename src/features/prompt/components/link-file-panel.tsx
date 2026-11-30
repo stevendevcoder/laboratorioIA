@@ -11,22 +11,24 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatDateTime } from "@/lib/format";
 import { createPromptFileAction, linkPromptFileAction } from "../actions";
+import { UploadPromptButton } from "./upload-prompt-button";
 
 type Props = {
-  agentId: string;
+  variantId: string;
+  variantName: string;
   files: { path: string; size: number; modifiedAt: string; linkedTo: string | null }[];
   versions: { id: string; number: number; changeNote: string }[];
   missingFile: string | null;
 };
 
-export function LinkFilePanel({ agentId, files, versions, missingFile }: Props) {
+export function LinkFilePanel({ variantId, variantName, files, versions, missingFile }: Props) {
   const [pending, startTransition] = useTransition();
   const [name, setName] = useState("");
   const [fromVersion, setFromVersion] = useState<string>("empty");
 
   function link(path: string) {
     startTransition(async () => {
-      const result = await linkPromptFileAction({ agentId, path });
+      const result = await linkPromptFileAction({ variantId, path });
       if (result.ok) toast.success(`Vinculado prompts/${path}.`);
       else toast.error(result.error);
     });
@@ -34,7 +36,7 @@ export function LinkFilePanel({ agentId, files, versions, missingFile }: Props) 
 
   function create() {
     startTransition(async () => {
-      const result = await createPromptFileAction({ agentId, name, fromVersionId: fromVersion === "empty" ? null : fromVersion });
+      const result = await createPromptFileAction({ variantId, name, fromVersionId: fromVersion === "empty" ? null : fromVersion });
       if (result.ok) toast.success(`Creado prompts/${result.data.path}.`);
       else toast.error(result.error);
     });
@@ -55,7 +57,20 @@ export function LinkFilePanel({ agentId, files, versions, missingFile }: Props) 
       )}
       <Card>
         <CardHeader>
-          <CardTitle>Vincular un archivo de la carpeta prompts/</CardTitle>
+          <CardTitle>Subir el system prompt de {variantName}</CardTitle>
+          <CardDescription>
+            Elige un archivo .md de tu computador. Se copia a la carpeta prompts/, queda como copia de trabajo de{" "}
+            {variantName} y se guarda como versión.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <UploadPromptButton variantId={variantId} variantName={variantName} size="default" variant="default" />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>O vincular un archivo que ya está en la carpeta prompts/</CardTitle>
           <CardDescription>
             El archivo será la copia de trabajo: el editor lo modifica directamente y detecta cambios hechos desde otros
             programas. Si el agente aún no tiene versiones, el contenido actual se guarda como v1.

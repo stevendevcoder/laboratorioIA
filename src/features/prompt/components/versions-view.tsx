@@ -29,7 +29,7 @@ import { WordDiff } from "./word-diff";
 type VersionRow = { id: string; number: number; status: PromptStatusName; changeNote: string; createdAt: string };
 
 type Props = {
-  agentId: string;
+  variantId: string;
   hasWorkingFile: boolean;
   baseVersionId: string | null;
   versions: VersionRow[];
@@ -69,7 +69,7 @@ function ChangeRow({ change }: { change: Pick<SectionChange, "title" | "level" |
   );
 }
 
-export function VersionsView({ agentId, hasWorkingFile, baseVersionId, versions, compare }: Props) {
+export function VersionsView({ variantId, hasWorkingFile, baseVersionId, versions, compare }: Props) {
   const router = useRouter();
   const pathname = usePathname();
   const [pending, startTransition] = useTransition();
@@ -98,7 +98,7 @@ export function VersionsView({ agentId, hasWorkingFile, baseVersionId, versions,
     const id = restoreId;
     setRestoreId(null);
     startTransition(async () => {
-      const result = await restoreVersionAction({ agentId, versionId: id });
+      const result = await restoreVersionAction({ variantId, versionId: id });
       if (result.ok) toast.success(`La copia de trabajo ahora es la v${result.data.number}. Guarda una versión nueva cuando la cambies.`);
       else toast.error(result.error);
     });
