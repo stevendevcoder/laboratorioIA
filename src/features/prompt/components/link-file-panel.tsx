@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { FilePlus2, FileText, Link2 } from "lucide-react";
+import { FilePlus2, FileText, Folder, Link2 } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -11,22 +11,40 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatDateTime } from "@/lib/format";
 import { createPromptFileAction, linkPromptFileAction } from "../actions";
+import { UploadPromptButton } from "./upload-prompt-button";
+
+type FileRow = { path: string; size: number; modifiedAt: string; linkedTo: string | null };
 
 type Props = {
-  agentId: string;
-  files: { path: string; size: number; modifiedAt: string; linkedTo: string | null }[];
+  variantId: string;
+  variantName: string;
+  /** Folder inside prompts/ where this variant's (country's) files live. */
+  folder: string;
+  files: FileRow[];
   versions: { id: string; number: number; changeNote: string }[];
   missingFile: string | null;
 };
 
-export function LinkFilePanel({ agentId, files, versions, missingFile }: Props) {
+/** Groups files by their folder in prompts/ ("" = root), the variant's folder first. */
+function groupByFolder(files: FileRow[], folder: string) {
+  const groups = new Map<string, FileRow[]>();
+  for (const file of files) {
+    const slash = file.path.lastIndexOf("/");
+    const dir = slash === -1 ? "" : file.path.slice(0, slash);
+    groups.set(dir, [...(groups.get(dir) ?? []), file]);
+  }
+  const rank = (dir: string) => (dir.toLowerCase() === folder.toLowerCase() ? 0 : dir === "" ? 2 : 1);
+  return [...groups.entries()].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
+export function LinkFilePanel({ variantId, variantName, folder, files, versions, missingFile }: Props) {
   const [pending, startTransition] = useTransition();
   const [name, setName] = useState("");
   const [fromVersion, setFromVersion] = useState<string>("empty");
 
   function link(path: string) {
     startTransition(async () => {
-      const result = await linkPromptFileAction({ agentId, path });
+      const result = await linkPromptFileAction({ variantId, path });
       if (result.ok) toast.success(`Vinculado prompts/${path}.`);
       else toast.error(result.error);
     });
@@ -34,7 +52,7 @@ export function LinkFilePanel({ agentId, files, versions, missingFile }: Props) 
 
   function create() {
     startTransition(async () => {
-      const result = await createPromptFileAction({ agentId, name, fromVersionId: fromVersion === "empty" ? null : fromVersion });
+      const result = await createPromptFileAction({ variantId, name, fromVersionId: fromVersion === "empty" ? null : fromVersion });
       if (result.ok) toast.success(`Creado prompts/${result.data.path}.`);
       else toast.error(result.error);
     });
@@ -55,7 +73,20 @@ export function LinkFilePanel({ agentId, files, versions, missingFile }: Props) 
       )}
       <Card>
         <CardHeader>
-          <CardTitle>Vincular un archivo de la carpeta prompts/</CardTitle>
+          <CardTitle>Subir el system prompt de {variantName}</CardTitle>
+          <CardDescription>
+            Elige un archivo .md de tu computador. Se copia a la carpeta prompts/{folder}/, queda como copia de trabajo de{" "}
+            {variantName} y se guarda como versión.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <UploadPromptButton variantId={variantId} variantName={variantName} size="default" variant="default" />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>O vincular un archivo que ya está en la carpeta prompts/</CardTitle>
           <CardDescription>
             El archivo será la copia de trabajo: el editor lo modifica directamente y detecta cambios hechos desde otros
             programas. Si el agente aún no tiene versiones, el contenido actual se guarda como v1.
@@ -67,23 +98,33 @@ export function LinkFilePanel({ agentId, files, versions, missingFile }: Props) 
               No hay archivos .md en la carpeta prompts/ del proyecto. Copia ahí tu archivo y recarga la página.
             </p>
           ) : (
-            <ul className="divide-y rounded-lg ring-1 ring-foreground/10">
-              {files.map((file) => (
-                <li key={file.path} className="flex flex-wrap items-center gap-3 px-3 py-2.5 text-sm">
-                  <FileText className="size-4 text-muted-foreground" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-mono">{file.path}</span>
-                    <span className="block text-xs text-muted-foreground">
-                      {(file.size / 1024).toFixed(1)} KB · modificado {formatDateTime(file.modifiedAt)}
-                      {file.linkedTo && ` · usado por ${file.linkedTo}`}
-                    </span>
-                  </span>
-                  <Button size="sm" disabled={pending} onClick={() => link(file.path)}>
-                    <Link2 /> Vincular
-                  </Button>
-                </li>
+            <div className="space-y-3">
+              {groupByFolder(files, folder).map(([dir, group]) => (
+                <div key={dir} className="space-y-1.5">
+                  <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <Folder className="size-3.5" /> prompts/{dir ? `${dir}/` : ""}
+                    {dir.toLowerCase() === folder.toLowerCase() && <span>· carpeta de {variantName}</span>}
+                  </p>
+                  <ul className="divide-y rounded-lg ring-1 ring-foreground/10">
+                    {group.map((file) => (
+                      <li key={file.path} className="flex flex-wrap items-center gap-3 px-3 py-2.5 text-sm">
+                        <FileText className="size-4 text-muted-foreground" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-mono">{file.path.split("/").pop()}</span>
+                          <span className="block text-xs text-muted-foreground">
+                            {(file.size / 1024).toFixed(1)} KB · modificado {formatDateTime(file.modifiedAt)}
+                            {file.linkedTo && ` · usado por ${file.linkedTo}`}
+                          </span>
+                        </span>
+                        <Button size="sm" disabled={pending} onClick={() => link(file.path)}>
+                          <Link2 /> Vincular
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               ))}
-            </ul>
+            </div>
           )}
         </CardContent>
       </Card>
@@ -91,6 +132,7 @@ export function LinkFilePanel({ agentId, files, versions, missingFile }: Props) 
       <Card>
         <CardHeader>
           <CardTitle>O crear un archivo nuevo</CardTitle>
+          <CardDescription>Se crea en la carpeta prompts/{folder}/.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3 md:grid-cols-[1fr_1fr_auto] md:items-end">
           <div className="space-y-2">

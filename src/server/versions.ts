@@ -4,20 +4,22 @@ import { sha256 } from "./crypto";
 import { db } from "./db";
 
 export async function createVersion(input: {
-  agentId: string;
+  variantId: string;
   content: string;
   changeNote: string;
   parentId?: string | null;
 }) {
   return db.$transaction(async (tx) => {
+    const variant = await tx.promptVariant.findUniqueOrThrow({ where: { id: input.variantId }, select: { agentId: true } });
     const last = await tx.promptVersion.findFirst({
-      where: { agentId: input.agentId },
+      where: { variantId: input.variantId },
       orderBy: { number: "desc" },
       select: { number: true },
     });
     const version = await tx.promptVersion.create({
       data: {
-        agentId: input.agentId,
+        agentId: variant.agentId,
+        variantId: input.variantId,
         number: (last?.number ?? 0) + 1,
         content: input.content,
         contentHash: sha256(input.content),
@@ -25,22 +27,22 @@ export async function createVersion(input: {
         parentId: input.parentId ?? null,
       },
     });
-    await tx.agent.update({ where: { id: input.agentId }, data: { baseVersionId: version.id } });
+    await tx.promptVariant.update({ where: { id: input.variantId }, data: { baseVersionId: version.id } });
     return version;
   });
 }
 
 /**
  * Changes a version's status. Promoting to PRODUCTION demotes the current
- * production version to CANDIDATE in the same transaction, so an agent never
- * has two production versions.
+ * production version of the same variant to CANDIDATE in the same transaction,
+ * so a variant (country) never has two production versions.
  */
 export async function setVersionStatus(versionId: string, status: PromptStatus) {
   return db.$transaction(async (tx) => {
     const version = await tx.promptVersion.findUniqueOrThrow({ where: { id: versionId } });
     if (status === "PRODUCTION") {
       await tx.promptVersion.updateMany({
-        where: { agentId: version.agentId, status: "PRODUCTION", id: { not: versionId } },
+        where: { variantId: version.variantId, status: "PRODUCTION", id: { not: versionId } },
         data: { status: "CANDIDATE" },
       });
     }
@@ -48,9 +50,9 @@ export async function setVersionStatus(versionId: string, status: PromptStatus) 
   });
 }
 
-export async function listVersions(agentId: string) {
+export async function listVersions(variantId: string) {
   return db.promptVersion.findMany({
-    where: { agentId },
+    where: { variantId },
     orderBy: { number: "desc" },
     select: { id: true, number: true, changeNote: true, status: true, createdAt: true, contentHash: true, parentId: true },
   });

@@ -5,10 +5,10 @@ import { agentRuleSchema, checksSchema, runDeterministicChecks, type CheckOutcom
 import { parseModelOutput, readOutputFormat, type ParsedOutput } from "@/lib/output/parse";
 import { db } from "./db";
 import { runChat, type UserParams } from "./llm";
-import { renderAgentPrompt, type PromptSource } from "./prompt-render";
+import { parsePromptSource, renderAgentPrompt, type PromptSource } from "./prompt-render";
 
 export const conversationSettingsSchema = z.object({
-  /** "working" = file on disk; otherwise a PromptVersion id. */
+  /** "working" / "working:<variantId>" = file on disk; otherwise a PromptVersion id (see parsePromptSource). */
   source: z.string().default("working"),
   modelRefId: z.string().nullable().default(null),
   maxTokens: z.number().int().positive().max(128_000).default(2048),
@@ -161,7 +161,7 @@ async function pathTo(messageId: string) {
 }
 
 export function promptSourceFrom(settings: ConversationSettings): PromptSource {
-  return settings.source === "working" ? { type: "working" } : { type: "version", versionId: settings.source };
+  return parsePromptSource(settings.source);
 }
 
 export type GenerateOptions = {

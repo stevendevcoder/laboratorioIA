@@ -67,7 +67,21 @@ type TreeProps = {
   onToggle: (key: string) => void;
   colors: Record<string, string | null>;
   actions: SectionActions;
+  /** Matches of the exact-text search per section key (own text only). */
+  matchCounts?: Record<string, number>;
 };
+
+function MatchCount({ count }: { count: number | undefined }) {
+  if (!count) return null;
+  return (
+    <span
+      className="shrink-0 rounded bg-amber-500/20 px-1 font-mono text-[10px] text-amber-800 tabular-nums"
+      title={`${count} coincidencias del texto buscado`}
+    >
+      {count}
+    </span>
+  );
+}
 
 const CHANGE_STYLES = {
   added: "bg-emerald-500",
@@ -143,6 +157,7 @@ function SortableRow({
         <button type="button" className="flex min-w-0 flex-1 items-center gap-1.5 text-left" onClick={() => props.onSelect(node.key)}>
           {color && <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: SECTION_COLORS[color] ?? color }} />}
           <span className={cn("truncate", node.level === 1 && "font-medium")}>{node.title}</span>
+          <MatchCount count={props.matchCounts?.[node.key]} />
           {node.change && node.change !== "unchanged" && (
             <span
               className={cn("size-1.5 shrink-0 rounded-full", CHANGE_STYLES[node.change])}
@@ -244,6 +259,7 @@ export function SectionTree(props: TreeProps) {
         >
           <FileText className="size-3.5 text-muted-foreground" />
           <span className="flex-1 truncate italic">Inicio (antes del primer título)</span>
+          <MatchCount count={props.matchCounts?.[PREAMBLE_KEY]} />
           <TokenBar tokens={props.outline.preambleTokens} total={props.outline.totalTokens} />
           <span className="w-4" />
         </button>

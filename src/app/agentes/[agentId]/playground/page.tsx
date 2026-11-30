@@ -9,6 +9,7 @@ import { db } from "@/server/db";
 import { listSelectableModels } from "@/server/models";
 import { readPromptFile } from "@/server/prompt-files";
 import { getSettings } from "@/server/settings";
+import { getActiveVariant, listVariants } from "@/server/variants";
 
 export const metadata: Metadata = { title: "Playground" };
 
@@ -19,31 +20,49 @@ function sectionOptions(content: string): SectionOption[] {
 export default async function PlaygroundPage({ params, searchParams }: PageProps<"/agentes/[agentId]/playground">) {
   const { agentId } = await params;
   const { c } = await searchParams;
-  const agent = await getAgentOr404(agentId);
+  await getAgentOr404(agentId);
+  const active = await getActiveVariant(agentId);
 
-  const [conversations, versions, models, settings, working] = await Promise.all([
+  const [conversations, variants, versions, models, settings] = await Promise.all([
     listConversations(agentId),
-    db.promptVersion.findMany({ where: { agentId }, orderBy: { number: "desc" }, select: { id: true, number: true, status: true, content: true } }),
+    listVariants(agentId),
+    db.promptVersion.findMany({
+      where: { agentId },
+      orderBy: { number: "desc" },
+      select: { id: true, number: true, status: true, content: true, variantId: true },
+    }),
     listSelectableModels(),
     getSettings(),
-    agent.promptFile ? readPromptFile(agent.promptFile).then((f) => f.content, () => null) : Promise.resolve(null),
   ]);
+  const workingFiles = await Promise.all(
+    variants.map((v) => (v.promptFile ? readPromptFile(v.promptFile).then((f) => f.content, () => null) : Promise.resolve(null))),
+  );
 
+  // Active variant first, then the others; each with its working copy and its versions.
+  const ordered = [...variants].sort((a, b) => Number(b.id === active.id) - Number(a.id === active.id));
   const sources: Record<string, string> = {};
   const sectionsBySource: Record<string, SectionOption[]> = {};
-  if (working !== null) {
-    sources.working = "Copia de trabajo (archivo)";
-    sectionsBySource.working = sectionOptions(working);
-  }
-  for (const v of versions) {
-    sources[v.id] = `v${v.number} · ${PROMPT_STATUS_LABELS[v.status]}`;
-    sectionsBySource[v.id] = sectionOptions(v.content);
+  for (const variant of ordered) {
+    const working = workingFiles[variants.indexOf(variant)];
+    if (working !== null) {
+      sources[`working:${variant.id}`] = `${variant.name} · copia de trabajo (archivo)`;
+      sectionsBySource[`working:${variant.id}`] = sectionOptions(working);
+    }
+    for (const v of versions.filter((x) => x.variantId === variant.id)) {
+      sources[v.id] = `${variant.name} · v${v.number} · ${PROMPT_STATUS_LABELS[v.status]}`;
+      sectionsBySource[v.id] = sectionOptions(v.content);
+    }
   }
 
-  const production = versions.find((v) => v.status === "PRODUCTION");
+  const activeVersions = versions.filter((v) => v.variantId === active.id);
+  const production = activeVersions.find((v) => v.status === "PRODUCTION");
+  const activeWorking = workingFiles[variants.findIndex((v) => v.id === active.id)] ?? null;
   const defaultModel = models.find((m) => m.id === settings.defaultModelRefId) ?? models.find((m) => m.hasKey) ?? null;
   const defaultSettings = conversationSettingsSchema.parse({
-    source: working !== null ? "working" : (production?.id ?? versions[0]?.id ?? "working"),
+    source:
+      activeWorking !== null
+        ? `working:${active.id}`
+        : (production?.id ?? activeVersions[0]?.id ?? Object.keys(sources)[0] ?? "working"),
     modelRefId: defaultModel?.id ?? null,
   });
 

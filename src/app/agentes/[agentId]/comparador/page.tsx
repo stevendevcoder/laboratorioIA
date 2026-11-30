@@ -8,6 +8,7 @@ import { readSettings } from "@/server/conversations";
 import { db } from "@/server/db";
 import { listSelectableModels } from "@/server/models";
 import { getSettings } from "@/server/settings";
+import { getActiveVariant, listVariants } from "@/server/variants";
 
 export const metadata: Metadata = { title: "Comparador" };
 
@@ -20,16 +21,22 @@ const RECOMMENDED_MODEL_IDS = ["gpt-6-luna", "gpt-5.6-luna", "gpt-5-mini", "clau
 export default async function ComparatorPage({ params, searchParams }: PageProps<"/agentes/[agentId]/comparador">) {
   const { agentId } = await params;
   const { from } = await searchParams;
-  const agent = await getAgentOr404(agentId);
+  await getAgentOr404(agentId);
+  const active = await getActiveVariant(agentId);
 
-  const [conversations, versions, models, settings, history, ranking] = await Promise.all([
+  const [variants, conversations, versions, models, settings, history, ranking] = await Promise.all([
+    listVariants(agentId),
     db.conversation.findMany({
       where: { agentId, kind: "PLAYGROUND", messages: { some: { role: "USER" } } },
       orderBy: { updatedAt: "desc" },
       take: 50,
       select: { id: true, title: true, updatedAt: true, settings: true, _count: { select: { messages: true } } },
     }),
-    db.promptVersion.findMany({ where: { agentId }, orderBy: { number: "desc" }, select: { id: true, number: true, status: true } }),
+    db.promptVersion.findMany({
+      where: { agentId },
+      orderBy: { number: "desc" },
+      select: { id: true, number: true, status: true, variantId: true },
+    }),
     listSelectableModels(),
     getSettings(),
     listComparisons(agentId),
@@ -37,8 +44,13 @@ export default async function ComparatorPage({ params, searchParams }: PageProps
   ]);
 
   const sources: Record<string, string> = {};
-  if (agent.promptFile) sources.working = "Copia de trabajo (archivo)";
-  for (const v of versions) sources[v.id] = `v${v.number} · ${PROMPT_STATUS_LABELS[v.status]}`;
+  const ordered = [...variants].sort((a, b) => Number(b.id === active.id) - Number(a.id === active.id));
+  for (const variant of ordered) {
+    if (variant.promptFile) sources[`working:${variant.id}`] = `${variant.name} · copia de trabajo (archivo)`;
+    for (const v of versions.filter((x) => x.variantId === variant.id)) {
+      sources[v.id] = `${variant.name} · v${v.number} · ${PROMPT_STATUS_LABELS[v.status]}`;
+    }
+  }
 
   const withKey = models.filter((m) => m.hasKey);
   const recommended = RECOMMENDED_MODEL_IDS.map((id) => withKey.find((m) => m.modelId === id)).filter((m) => m !== undefined);

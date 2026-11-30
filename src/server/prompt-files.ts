@@ -1,5 +1,5 @@
 import "server-only";
-import { readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { sha256 } from "./crypto";
 
@@ -79,10 +79,12 @@ export async function writePromptFile(relative: string, content: string, expecte
   return sha256(content);
 }
 
+/** Creates a new file; missing folders (e.g. prompts/colombia/) are created too. */
 export async function createPromptFile(relative: string, content: string): Promise<void> {
   const full = resolvePromptPath(relative);
+  await mkdir(path.dirname(full), { recursive: true });
   await writeFile(full, content, { encoding: "utf8", flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "EEXIST") throw new Error("Ya existe un archivo con ese nombre en prompts/.");
+    if (error.code === "EEXIST") throw new Error(`Ya existe prompts/${relative}.`);
     throw error;
   });
 }

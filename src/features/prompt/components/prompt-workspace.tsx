@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { EditorView } from "@codemirror/view";
 import { CircleCheck, CloudUpload, Eye, FileCode2, ListTree, Loader2, PencilLine, Save, Search, Sparkles, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -11,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { formatNumber } from "@/lib/format";
 import { diffPromptSections } from "@/lib/prompts/diff";
+import { findExact, locateMatches, promptSegments, type LocatedMatch, type TextMatch } from "@/lib/prompts/find";
 import { lintPrompt } from "@/lib/prompts/lint";
 import { buildOutline, searchOutline } from "@/lib/prompts/outline";
 import {
@@ -27,14 +29,19 @@ import {
 } from "@/lib/prompts/sections";
 import { getPromptFileHashAction, readPromptFileAction, savePromptFileAction } from "../actions";
 import { AssembledDialog, type CostModel } from "./assembled-dialog";
+import { FindBar } from "./find-bar";
 import { MarkdownEditor } from "./markdown-editor";
 import { MarkdownPreview } from "./markdown-preview";
 import { SectionDetails, type SectionMetaValue } from "./section-details";
+import { SectionJump } from "./section-jump";
+import { UploadPromptButton } from "./upload-prompt-button";
 import { PREAMBLE_KEY, SectionTree, type SectionActions } from "./section-tree";
 import { ConfirmDialog, SaveVersionDialog, TitleDialog } from "./workspace-dialogs";
 
 type Props = {
   agentId: string;
+  variantId: string;
+  variantName: string;
   filePath: string;
   initialContent: string;
   initialHash: string;
@@ -51,6 +58,7 @@ type TitleRequest = { mode: "rename" | "child" | "after"; key: string; initial: 
 const EMPTY_META: SectionMetaValue = { tags: [], color: null, notes: "" };
 const approx = (text: string) => Math.ceil(text.length / 4);
 const toLf = (text: string) => normalizeEol(text, "\n");
+const stripBom = (text: string) => text.replace(/^\uFEFF/, "");
 
 function sectionText(parsed: ParsedPrompt, key: string): { text: string; line: number } {
   if (key === PREAMBLE_KEY) return { text: toLf(parsed.preamble), line: 1 };
@@ -89,6 +97,13 @@ export function PromptWorkspace(props: Props) {
   const [titleRequest, setTitleRequest] = useState<TitleRequest>(null);
   const [deleteKey, setDeleteKey] = useState<string | null>(null);
   const [, startTransition] = useTransition();
+  // Exact-text search over the whole prompt (both views).
+  const [findQuery, setFindQuery] = useState("");
+  const [matchCase, setMatchCase] = useState(true);
+  const [matchIndex, setMatchIndex] = useState(0);
+  const [jumpKey, setJumpKey] = useState(0);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const editorViewRef = useRef<EditorView | null>(null);
 
   // Load the tokenizer lazily: it weighs a few MB and is only needed here.
   useEffect(() => {
@@ -113,8 +128,35 @@ export function PromptWorkspace(props: Props) {
     [baseDiff],
   );
   const outline = useMemo(() => buildOutline(deferredParsed, counter, issues, changes), [deferredParsed, counter, issues, changes]);
-  const visibleKeys = useMemo(() => searchOutline(deferredParsed, query), [deferredParsed, query]);
+  const visibleKeys = useMemo(() => searchOutline(deferredParsed, query, "titles"), [deferredParsed, query]);
   const colors = useMemo(() => Object.fromEntries(Object.entries(meta).map(([k, v]) => [k, v.color])), [meta]);
+
+  // ── Exact-text search ────────────────────────────────────────────────────
+  // Offsets live in the LF document without BOM, which is what the full-document editor shows;
+  // segments map them to the section the section view edits.
+  const docText = useMemo(() => toLf(stripBom(content)), [content]);
+  const segments = useMemo(() => promptSegments(parsed, PREAMBLE_KEY), [parsed]);
+  const located = useMemo(
+    () => locateMatches(segments, findExact(docText, findQuery, { matchCase })),
+    [segments, docText, findQuery, matchCase],
+  );
+  const activeIndex = located.length === 0 ? -1 : Math.min(matchIndex, located.length - 1);
+  const activeMatch = activeIndex === -1 ? null : located[activeIndex];
+  const matchCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const m of located) counts[m.key] = (counts[m.key] ?? 0) + 1;
+    return counts;
+  }, [located]);
+  const documentHighlights = useMemo<TextMatch[]>(() => located.map((m) => ({ from: m.from, to: m.to })), [located]);
+  const sectionHighlights = useMemo<TextMatch[]>(
+    () => located.filter((m) => m.key === selectedKey).map((m) => ({ from: m.localFrom, to: m.localTo })),
+    [located, selectedKey],
+  );
+  const documentActive = useMemo(() => (activeMatch ? { from: activeMatch.from, to: activeMatch.to } : null), [activeMatch]);
+  const sectionActive = useMemo(
+    () => (activeMatch && activeMatch.key === selectedKey ? { from: activeMatch.localFrom, to: activeMatch.localTo } : null),
+    [activeMatch, selectedKey],
+  );
 
   const openSection = useCallback((key: string, source: string) => {
     const p = parsePrompt(source);
@@ -136,7 +178,7 @@ export function PromptWorkspace(props: Props) {
       savingRef.current = true;
       setSaveState("saving");
       const sent = contentRef.current;
-      const result = await savePromptFileAction({ agentId: props.agentId, content: sent, expectedHash: force ? null : hashRef.current });
+      const result = await savePromptFileAction({ variantId: props.variantId, content: sent, expectedHash: force ? null : hashRef.current });
       savingRef.current = false;
       if (!result.ok) {
         setSaveState("error");
@@ -150,7 +192,7 @@ export function PromptWorkspace(props: Props) {
       hashRef.current = result.data.hash;
       setSaveState(contentRef.current === sent ? "saved" : "dirty");
     },
-    [props.agentId],
+    [props.variantId],
   );
 
   useEffect(() => {
@@ -165,26 +207,31 @@ export function PromptWorkspace(props: Props) {
         event.preventDefault();
         void save();
       }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        findInputRef.current?.focus();
+        findInputRef.current?.select();
+      }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [save]);
 
   const loadFromDisk = useCallback(async () => {
-    const result = await readPromptFileAction(props.agentId);
+    const result = await readPromptFileAction(props.variantId);
     if (!result.ok) return void toast.error(result.error);
     contentRef.current = result.data.content;
     hashRef.current = result.data.hash;
     setContent(result.data.content);
     setSaveState("saved");
     openSection(selectedKey, result.data.content);
-  }, [props.agentId, openSection, selectedKey]);
+  }, [props.variantId, openSection, selectedKey]);
 
   // Detect edits made outside the app (for example in VS Code).
   useEffect(() => {
     const timer = setInterval(async () => {
       if (savingRef.current || saveState === "saving" || saveState === "conflict") return;
-      const result = await getPromptFileHashAction(props.agentId);
+      const result = await getPromptFileHashAction(props.variantId);
       if (!result.ok || !result.data.hash || result.data.hash === hashRef.current) return;
       if (saveState === "saved") {
         await loadFromDisk();
@@ -194,7 +241,41 @@ export function PromptWorkspace(props: Props) {
       }
     }, 3000);
     return () => clearInterval(timer);
-  }, [props.agentId, saveState, loadFromDisk]);
+  }, [props.variantId, saveState, loadFromDisk]);
+
+  // ── Search navigation ────────────────────────────────────────────────────
+  function goToMatch(list: LocatedMatch[], index: number) {
+    if (list.length === 0) return;
+    const target = list[index];
+    setMatchIndex(index);
+    setJumpKey((k) => k + 1);
+    if (view === "sections" && target.key !== selectedKey) openSection(target.key, contentRef.current);
+  }
+
+  function changeFind(nextQuery: string, nextMatchCase = matchCase) {
+    setFindQuery(nextQuery);
+    setMatchCase(nextMatchCase);
+    const found = locateMatches(segments, findExact(docText, nextQuery, { matchCase: nextMatchCase }));
+    if (found.length === 0) return setMatchIndex(0);
+    // While typing, stay in the open section if it has a match.
+    const here = view === "sections" ? found.findIndex((m) => m.key === selectedKey) : -1;
+    goToMatch(found, here >= 0 ? here : 0);
+  }
+
+  function stepMatch(delta: 1 | -1) {
+    const n = located.length;
+    if (n === 0) return;
+    goToMatch(located, activeIndex === -1 ? (delta > 0 ? 0 : n - 1) : (activeIndex + delta + n) % n);
+  }
+
+  function jumpToSection(key: string) {
+    const segment = segments.find((x) => x.key === key);
+    const editorView = editorViewRef.current;
+    if (!segment || !editorView) return;
+    const at = Math.min(segment.offset, editorView.state.doc.length);
+    editorView.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "start" }) });
+    editorView.focus();
+  }
 
   // ── Editing ──────────────────────────────────────────────────────────────
   function onSectionEdit(text: string) {
@@ -295,7 +376,7 @@ export function PromptWorkspace(props: Props) {
   function switchView(next: "sections" | "document") {
     setView(next);
     if (next === "sections") openSection(selectedKey, contentRef.current);
-    else setEditor((e) => ({ session: e.session + 1, text: toLf(contentRef.current.replace(/^﻿/, "")), line: 1 }));
+    else setEditor((e) => ({ session: e.session + 1, text: toLf(stripBom(contentRef.current)), line: 1 }));
   }
 
   // ── Derived display values ───────────────────────────────────────────────
@@ -318,7 +399,7 @@ export function PromptWorkspace(props: Props) {
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant="secondary" className="font-mono">
-          prompts/{props.filePath}
+          {props.variantName} · prompts/{props.filePath}
         </Badge>
         {props.base ? (
           <Badge variant="outline">
@@ -336,6 +417,12 @@ export function PromptWorkspace(props: Props) {
           {warnings > 0 && ` · ${warnings} avisos`}
         </span>
         <div className="ml-auto flex flex-wrap gap-2">
+          {view === "document" && (
+            <SectionJump
+              sections={parsed.sections.map((x) => ({ key: x.key, title: x.title, level: x.level, matches: matchCounts[x.key] ?? 0 }))}
+              onJump={jumpToSection}
+            />
+          )}
           <Button variant="outline" size="sm" onClick={() => switchView(view === "sections" ? "document" : "sections")}>
             {view === "sections" ? <FileCode2 /> : <ListTree />}
             {view === "sections" ? "Documento completo" : "Vista por secciones"}
@@ -348,8 +435,19 @@ export function PromptWorkspace(props: Props) {
           <Button variant="outline" size="sm" onClick={() => void save()} disabled={saveState === "saving"}>
             <CloudUpload /> Guardar archivo
           </Button>
+          <UploadPromptButton
+            variantId={props.variantId}
+            variantName={props.variantName}
+            beforeUpload={async () => {
+              if (contentRef.current !== "" && saveState !== "saved" && saveState !== "conflict") await save();
+            }}
+            onUploaded={async () => {
+              await loadFromDisk();
+              startTransition(() => router.refresh());
+            }}
+          />
           <SaveVersionDialog
-            agentId={props.agentId}
+            variantId={props.variantId}
             getContent={() => contentRef.current}
             getHash={() => hashRef.current}
             onSaved={(hash, number, sent) => {
@@ -365,6 +463,26 @@ export function PromptWorkspace(props: Props) {
           </SaveVersionDialog>
         </div>
       </div>
+
+      <FindBar
+        inputRef={findInputRef}
+        query={findQuery}
+        onQueryChange={(q) => changeFind(q)}
+        matchCase={matchCase}
+        onMatchCaseChange={(mc) => changeFind(findQuery, mc)}
+        total={located.length}
+        index={activeIndex}
+        location={
+          activeMatch
+            ? activeMatch.key === PREAMBLE_KEY
+              ? "Inicio del prompt"
+              : (parsed.sections.find((x) => x.key === activeMatch.key)?.title ?? null)
+            : null
+        }
+        onNext={() => stepMatch(1)}
+        onPrevious={() => stepMatch(-1)}
+        onEscape={() => editorViewRef.current?.focus()}
+      />
 
       {saveState === "conflict" && (
         <Alert variant="destructive">
@@ -385,15 +503,30 @@ export function PromptWorkspace(props: Props) {
       )}
 
       {view === "document" ? (
-        <div className="h-[calc(100vh-14rem)] min-h-96 overflow-hidden rounded-xl ring-1 ring-foreground/10">
-          <MarkdownEditor key={`doc-${editor.session}`} initialValue={editor.text} onChange={onDocumentEdit} knownVariables={props.knownVariables} />
+        <div className="h-[calc(100vh-17rem)] min-h-96 overflow-hidden rounded-xl ring-1 ring-foreground/10">
+          <MarkdownEditor
+            key={`doc-${editor.session}`}
+            initialValue={editor.text}
+            onChange={onDocumentEdit}
+            knownVariables={props.knownVariables}
+            highlights={documentHighlights}
+            activeHighlight={documentActive}
+            jumpKey={jumpKey}
+            onView={(v) => (editorViewRef.current = v)}
+          />
         </div>
       ) : (
-        <div className="grid gap-3 lg:h-[calc(100vh-14rem)] lg:min-h-96 lg:grid-cols-[minmax(240px,300px)_minmax(0,1fr)_minmax(240px,300px)]">
+        <div className="grid gap-3 lg:h-[calc(100vh-17rem)] lg:min-h-96 lg:grid-cols-[minmax(240px,300px)_minmax(0,1fr)_minmax(240px,300px)]">
           <aside className="flex min-h-0 flex-col gap-2 rounded-xl p-2 ring-1 ring-foreground/10 max-lg:max-h-96">
             <div className="relative">
               <Search className="absolute top-2 left-2 size-4 text-muted-foreground" />
-              <Input placeholder="Buscar en el prompt…" className="pl-8" value={query} onChange={(e) => setQuery(e.target.value)} />
+              <Input
+                placeholder="Buscar sección por título…"
+                aria-label="Buscar sección por título"
+                className="pl-8"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto pr-1">
               {parsed.sections.length === 0 && !parsed.preamble ? (
@@ -409,9 +542,10 @@ export function PromptWorkspace(props: Props) {
                   onToggle={toggle}
                   colors={colors}
                   actions={actions}
+                  matchCounts={matchCounts}
                 />
               )}
-              {visibleKeys && visibleKeys.size === 0 && <p className="p-2 text-sm text-muted-foreground">Sin resultados.</p>}
+              {visibleKeys && visibleKeys.size === 0 && <p className="p-2 text-sm text-muted-foreground">Ninguna sección coincide.</p>}
             </div>
           </aside>
 
@@ -437,6 +571,10 @@ export function PromptWorkspace(props: Props) {
                   firstLineNumber={editor.line}
                   onChange={onSectionEdit}
                   knownVariables={props.knownVariables}
+                  highlights={sectionHighlights}
+                  activeHighlight={sectionActive}
+                  jumpKey={jumpKey}
+                  onView={(v) => (editorViewRef.current = v)}
                 />
               ) : (
                 <div className="p-4">

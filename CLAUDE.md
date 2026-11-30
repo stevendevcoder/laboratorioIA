@@ -44,7 +44,7 @@ npm run db:studio
 ## Estructura
 
 ```
-prompts/                 archivos .md de trabajo de los agentes
+prompts/<país>/          archivos .md de trabajo, una carpeta por variante (slug: colombia/, argentina/…); ignorada por git
 prisma/                  schema.prisma y migraciones
 prisma.config.ts         configuración de Prisma 7 (URL de la base, rutas)
 src/app/                 rutas y pantallas (URLs en español)
@@ -56,7 +56,7 @@ src/generated/prisma/    cliente Prisma generado (ignorado por git y eslint)
 ```
 
 Lógica pura (cliente, servidor y tests) en `src/lib/`:
-- `prompts/`: secciones (`sections.ts`, ida y vuelta byte a byte, CRLF y BOM), variables `{{nombre}}` (las que empiezan con `$`, como las de n8n, nunca se resuelven), avisos (`lint.ts`), diff por sección, ensamblado y tokens aproximados (o200k, siempre mostrados con "≈").
+- `prompts/`: secciones (`sections.ts`, ida y vuelta byte a byte, CRLF y BOM), variables `{{nombre}}` (las que empiezan con `$`, como las de n8n, nunca se resuelven), avisos (`lint.ts`), diff por sección, ensamblado, tokens aproximados (o200k, siempre mostrados con "≈"), búsqueda exacta del editor (`find.ts`: coincidencias en el documento LF sin BOM y su sección) y origen del prompt (`source.ts`: `working`, `working:<variantId>` o id de versión).
 - `knowledge/`: esquemas Zod por tipo y variables integradas (`servicios`, `precios`, `metodos_pago`, `horarios`, `preguntas_frecuentes`, `objeciones`, `info_adicional`, `fecha_hoy`). Sin datos, la variable queda vacía y se avisa; nunca se inventa contenido.
 - `pricing/cost.ts`: costo por tramos. El tramo se elige con el total de tokens de entrada (caché incluida) y se aplica a toda la solicitud. Sin precio registrado el costo es `null`, nunca 0.
 - `output/parse.ts`: salida del modelo → burbujas y botones (modo texto o JSON configurable por agente). En modo texto, si la respuesta es un objeto JSON con lista `respuestas` (o `mensajes`), se lee como JSON (`detectedJson`). Las respuestas guardadas se vuelven a leer al mostrarlas (`reanalyzeStored`), así un cambio de formato aplica a chats viejos.
@@ -64,7 +64,7 @@ Lógica pura (cliente, servidor y tests) en `src/lib/`:
 - `evals/`: evaluadores deterministas y juez IA (prompt y lectura de su JSON).
 - `imports/`: lectura de CSV/JSON y anonimización local.
 
-Servicios de servidor en `src/server/`: `db`, `crypto` (AES-256-GCM, clave `LAB_ENCRYPTION_KEY`), `prompt-files` (copia de trabajo en `prompts/` con detección de conflictos por hash), `versions`, `knowledge`, `prompt-render`, `llm` (presupuestos, costo y registro `LlmCall` de cada llamada), `providers/` (Anthropic: Messages API; OpenAI: Responses API; OpenRouter: chat completions compatible con OpenAI; Ollama: `/api/chat` con `num_ctx` explícito).
+Servicios de servidor en `src/server/`: `db`, `crypto` (AES-256-GCM, clave `LAB_ENCRYPTION_KEY`), `prompt-files` (copia de trabajo en `prompts/` con detección de conflictos por hash), `variants` (variantes de prompt por país: cada una con su archivo, su historial de versiones y su versión en producción; los archivos nuevos o subidos van a `prompts/<slug>/`), `versions`, `knowledge`, `prompt-render`, `llm` (presupuestos, costo y registro `LlmCall` de cada llamada), `providers/` (Anthropic: Messages API; OpenAI: Responses API; OpenRouter: chat completions compatible con OpenAI; Ollama: `/api/chat` con `num_ctx` explícito).
 
 Comparador (`src/server/comparisons.ts`): modo REPLAY reproduce los mensajes del cliente de un chat del Playground con 2–4 escenarios en paralelo (cada uno con su propio historial; un `ComparisonTurn` por respuesta). Corre en segundo plano con `after()` y la página consulta el progreso; si el servidor se reinicia, la comparación queda «interrumpida» y se puede reanudar. Requiere estimar el costo antes de ejecutar.
 

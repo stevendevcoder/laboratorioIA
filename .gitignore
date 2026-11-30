@@ -45,3 +45,9 @@ next-env.d.ts
 
 # prisma generated client
 /src/generated/
+
+# Registros del arranque automático
+/logs/
+
+# prompts locales de los agentes
+prompts/

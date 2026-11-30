@@ -72,16 +72,17 @@ const fold = (s: string) =>
     .toLowerCase();
 
 /**
- * Keys to show for a search: sections whose title or text matches, plus their
- * ancestors so the tree stays navigable. Returns null when there is no query.
+ * Keys to show for a search: sections whose title (or, with scope "all", text)
+ * matches, ignoring case and accents, plus their ancestors so the tree stays
+ * navigable. Returns null when there is no query.
  */
-export function searchOutline(parsed: ParsedPrompt, query: string): Set<string> | null {
+export function searchOutline(parsed: ParsedPrompt, query: string, scope: "all" | "titles" = "all"): Set<string> | null {
   const q = fold(query.trim());
   if (!q) return null;
   const parentOf = new Map(parsed.sections.map((s) => [s.key, s.parentKey]));
   const visible = new Set<string>();
   for (const s of parsed.sections) {
-    if (!fold(s.title).includes(q) && !fold(s.body).includes(q)) continue;
+    if (!fold(s.title).includes(q) && (scope === "titles" || !fold(s.body).includes(q))) continue;
     let key: string | null = s.key;
     while (key && !visible.has(key)) {
       visible.add(key);

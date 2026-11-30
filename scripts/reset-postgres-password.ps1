@@ -19,7 +19,11 @@ $pgRoot  = "C:\Program Files\PostgreSQL\18"
 $psql    = Join-Path $pgRoot "bin\psql.exe"
 $hba     = Join-Path $pgRoot "data\pg_hba.conf"
 $service = "postgresql-x64-18"
-$port    = 5433
+$conf    = Join-Path $pgRoot "data\postgresql.conf"
+# Read the real port from postgresql.conf (this machine may not use the documented 5433).
+$portLine = Select-String -Path $conf -Pattern '^\s*port\s*=\s*(\d+)' | Select-Object -First 1
+$port    = if ($portLine) { [int]$portLine.Matches[0].Groups[1].Value } else { 5432 }
+Write-Host "PostgreSQL usa el puerto $port."
 $envFile = Join-Path (Split-Path -Parent $PSScriptRoot) ".env"
 
 function Read-NewPassword([string]$label) {

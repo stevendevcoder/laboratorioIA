@@ -5,7 +5,7 @@ import { approxTokens } from "@/lib/prompts/tokens";
 import { analyzeReply, conversationSettingsSchema, getConversationView, promptSourceFrom, reanalyzeStored, type StoredParsed } from "./conversations";
 import { db } from "./db";
 import { checkBudget, estimateCallCost, runChat, type UserParams } from "./llm";
-import { loadTemplate, renderAgentPrompt } from "./prompt-render";
+import { isWorkingSource, loadTemplate, renderAgentPrompt } from "./prompt-render";
 
 export const MIN_SCENARIOS = 2;
 export const MAX_SCENARIOS = 4;
@@ -138,7 +138,7 @@ export async function createReplayComparison(raw: ReplayInput): Promise<string> 
           label: LABELS[i],
           position: i,
           modelRefId: s.modelRefId,
-          promptVersionId: s.source === "working" ? null : s.source,
+          promptVersionId: isWorkingSource(s.source) ? null : s.source,
           params: s as unknown as Prisma.InputJsonValue,
         })),
       },
@@ -294,19 +294,29 @@ export type ComparisonView = {
   vote: { entryId: string; note: string } | null;
 };
 
-function sourceLabel(promptVersionNumber: number | null | undefined, source: string) {
-  if (source === "working") return "Copia de trabajo";
-  return promptVersionNumber ? `v${promptVersionNumber}` : "Versión eliminada";
+function sourceLabel(
+  version: { number: number; variant: { name: string } } | null | undefined,
+  source: string,
+  variantNames: Map<string, string>,
+) {
+  if (isWorkingSource(source)) {
+    const name = source.startsWith("working:") ? variantNames.get(source.slice("working:".length)) : undefined;
+    return name ? `${name} · copia de trabajo` : "Copia de trabajo";
+  }
+  return version ? `${version.variant.name} · v${version.number}` : "Versión eliminada";
 }
 
 export async function getComparisonView(comparisonId: string): Promise<ComparisonView> {
   const comparison = await db.comparison.findUniqueOrThrow({
     where: { id: comparisonId },
     include: {
-      agent: { select: { outputFormat: true, rules: true } },
+      agent: { select: { outputFormat: true, rules: true, variants: { select: { id: true, name: true } } } },
       entries: {
         orderBy: { position: "asc" },
-        include: { turns: { orderBy: { index: "asc" } }, promptVersion: { select: { number: true } } },
+        include: {
+          turns: { orderBy: { index: "asc" } },
+          promptVersion: { select: { number: true, variant: { select: { name: true } } } },
+        },
       },
       votes: true,
     },
@@ -320,6 +330,7 @@ export async function getComparisonView(comparisonId: string): Promise<Compariso
   ]);
   const callById = new Map(calls.map((c) => [c.id, c]));
   const modelById = new Map(models.map((m) => [m.id, m]));
+  const variantNames = new Map(comparison.agent.variants.map((v) => [v.id, v.name]));
 
   const entries: ComparisonEntryView[] = comparison.entries.map((entry) => {
     const params = scenarioSchema.parse(entry.params);
@@ -352,7 +363,7 @@ export async function getComparisonView(comparisonId: string): Promise<Compariso
       modelRefId: entry.modelRefId,
       modelName: model?.displayName ?? "Modelo eliminado",
       providerKind: model?.provider.kind ?? "",
-      sourceLabel: sourceLabel(entry.promptVersion?.number, params.source),
+      sourceLabel: sourceLabel(entry.promptVersion, params.source, variantNames),
       params,
       status: entry.status,
       error: entry.error,
