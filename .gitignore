@@ -50,4 +50,4 @@ next-env.d.ts
 /logs/
 
 # prompts locales de los agentes
-prompts/
+/prompts/
