@@ -42,10 +42,28 @@ npm run dev
 
 Abre http://127.0.0.1:3000. En **Estado del sistema** deberías ver la base de datos conectada, el estado de Ollama y los archivos de la carpeta `prompts/`.
 
+### 5. Acceso directo en el escritorio (uso diario)
+
+```powershell
+npm run lab:shortcut
+```
+
+Crea **Nicho Zero Lab** en el escritorio. Al abrirlo:
+
+1. Revisa PostgreSQL y enciende Ollama si está apagado.
+2. Aplica las migraciones pendientes (nunca borra datos).
+3. Si el código cambió, vuelve a compilar (uno o dos minutos).
+4. Arranca la versión optimizada en **http://127.0.0.1:3005** y abre el navegador.
+
+Usa el puerto 3005 porque el 3000 suele estar ocupado por otros proyectos en Docker. Para apagar el laboratorio, cierra su ventana. Si ya estaba encendido, el acceso directo solo abre el navegador. No hace falta Docker: la base de datos corre como servicio de Windows.
+
+Si quieres que arranque solo al iniciar sesión: `powershell -ExecutionPolicy Bypass -File .\scripts\install-autostart.ps1` (para quitarlo, agrega `-Remove`).
+
 ## Comandos
 
 | Comando | Para qué sirve |
 |---|---|
+| `npm run lab` | Lo mismo que el acceso directo |
 | `npm run dev` | Servidor de desarrollo |
 | `npm run build` y `npm run start` | Versión optimizada (más rápida para el uso diario) |
 | `npm run check` | Verificación de tipos, linter y pruebas automáticas |

@@ -16,7 +16,9 @@
     "db:studio": "prisma studio",
     "check": "npm run typecheck && npm run lint && npm run test",
     "setup": "node scripts/setup-env.mjs",
-    "db:seed": "prisma db seed"
+    "db:seed": "prisma db seed",
+    "lab": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-lab.ps1",
+    "lab:shortcut": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-shortcut.ps1"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.10.0",
